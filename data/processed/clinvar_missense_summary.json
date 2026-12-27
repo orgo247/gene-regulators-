@@ -1,0 +1,85 @@
+{
+  "input": "/Users/seunghyunhong/Downloads/variant_summary.txt",
+  "min_stars": 1,
+  "seed": 42,
+  "rows_raw": 9370836,
+  "rows_missense_labelled_grch38_germline": 215929,
+  "rows_after_star_and_allele_filters": 200575,
+  "coordinates_dropped_conflicting_labels": 0,
+  "rows_final": 200575,
+  "n_pathogenic": 59618,
+  "n_benign": 140957,
+  "n_genes": 15288,
+  "split_gene": {
+    "test": {
+      "n": 30126,
+      "n_pathogenic": 9005,
+      "frac_pathogenic": 0.2989,
+      "n_genes": 2280
+    },
+    "train": {
+      "n": 139261,
+      "n_pathogenic": 41610,
+      "frac_pathogenic": 0.2988,
+      "n_genes": 10728
+    },
+    "val": {
+      "n": 31188,
+      "n_pathogenic": 9003,
+      "frac_pathogenic": 0.2887,
+      "n_genes": 2280
+    }
+  },
+  "split_random": {
+    "test": {
+      "n": 30021,
+      "n_pathogenic": 8873,
+      "frac_pathogenic": 0.2956,
+      "n_genes": 8442
+    },
+    "train": {
+      "n": 140279,
+      "n_pathogenic": 41861,
+      "frac_pathogenic": 0.2984,
+      "n_genes": 14259
+    },
+    "val": {
+      "n": 30275,
+      "n_pathogenic": 8884,
+      "frac_pathogenic": 0.2934,
+      "n_genes": 8505
+    }
+  },
+  "gene_fold": {
+    "0": {
+      "n": 37792,
+      "n_pathogenic": 10156,
+      "frac_pathogenic": 0.2687,
+      "n_genes": 3032
+    },
+    "1": {
+      "n": 37210,
+      "n_pathogenic": 11084,
+      "frac_pathogenic": 0.2979,
+      "n_genes": 3010
+    },
+    "2": {
+      "n": 41958,
+      "n_pathogenic": 13425,
+      "frac_pathogenic": 0.32,
+      "n_genes": 3165
+    },
+    "3": {
+      "n": 44549,
+      "n_pathogenic": 15765,
+      "frac_pathogenic": 0.3539,
+      "n_genes": 3038
+    },
+    "4": {
+      "n": 39066,
+      "n_pathogenic": 9188,
+      "frac_pathogenic": 0.2352,
+      "n_genes": 3043
+    }
+  }
+}

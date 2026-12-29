@@ -15,7 +15,7 @@ It produces one table with three numbers:
 | Model | Random CV | Leave-one-gene-out |
 |---|---|---|
 | Chance | 0.50 | 0.50 |
-| Gene identity only | _tbd_ | — |
+| Gene identity only | **0.93** | **0.50** |
 | Our predictor | _tbd_ | _tbd_ |
 
 The gap between the two columns is the finding.
@@ -153,14 +153,31 @@ Reference allele verification matters most. Coordinate and transcript mismatches
 │   ├── gene_panel.md       gene selection criteria, frozen before modeling
 │   ├── features.md         every feature and its source
 │   └── deviations.md       departures from the plan, dated
-├── notebooks/
+├── notebooks/              present results; import from src/, define nothing
 │   ├── 01_inventory.ipynb  EDA and panel inventory
 │   ├── 02_baselines.ipynb  gene-identity and allele-frequency probes
 │   └── qc_report.ipynb     every check, run end to end
+├── results/                committed, unlike data/
+│   ├── results.csv         every model × regime × fold
+│   └── figures/
 └── src/
     ├── prepare_clinvar.py  raw ClinVar → clean parquet
+    ├── evaluate.py         metrics, regimes, results table, figures
     ├── features.py
-    └── evaluate.py
+    ├── gene_identity.py    rung 2
+    ├── allele_frequency.py rung 3
+    ├── gbm.py              rung 4
+    └── esm2.py             rungs 5-6
+```
+
+Model code lives in `src/`, not in notebooks — notebook output is a claim about
+code that may no longer exist, and our central argument is about methodological
+rigor. See `docs/deviations.md`.
+
+Each model exposes one function, and `evaluate.py` does the rest:
+
+```python
+fit_predict(train_df, test_df) -> pd.Series   # scores aligned to test_df.index
 ```
 
 ---
@@ -191,7 +208,48 @@ Writes `data/processed/clinvar_missense.parquet` plus a JSON summary containing 
 
 ## Results
 
-_To be filled._ Headline table, per-gene performance distribution, calibration before and after, and the comparison against the published figures.
+Regenerate with `python src/gene_identity.py`. Full table in `results/results.csv`.
+
+Holdouts are scored on the **validation** split. The gene-disjoint `test` split
+is the locked holdout and stays sealed until the end.
+
+### Rung 2 — gene identity only
+
+| Regime | ROC-AUC | PR-AUC | Base rate |
+|---|---|---|---|
+| Random CV (5-fold) | **0.933 ± 0.001** | 0.850 ± 0.004 | 0.297 |
+| Gene-disjoint CV (5-fold) | **0.500 ± 0.000** | 0.295 ± 0.046 | 0.295 |
+
+![gene identity, random vs gene-disjoint](results/figures/gene_identity_curves.png)
+
+**A model containing zero variant-level information scores 0.929–0.933 AUROC
+under random cross-validation.** It never reads the amino acid substitution,
+the position, or anything else about the variant — it looks up the gene and
+returns that gene's pathogenic fraction. That is competitive with published
+predictors. Under gene-disjoint evaluation the same model is exactly chance.
+
+Three things confirm the collapse is structural rather than a bug:
+
+- **One distinct score** across all 31,188 gene-disjoint validation variants.
+  No test gene appears in training, so every variant takes the fallback.
+- **PR-AUC equals the base rate** to three decimals, in every gene fold.
+  That is the no-skill value, an independent check on the same rows.
+- **Base rates match** across regimes (0.297 vs 0.295), so the gap cannot be
+  explained by class balance.
+
+Per-gene AUROC is 0.500 over 135 genes with at least 5 of each class — by
+construction, since the model assigns every variant in a gene the same score.
+This is the reference line later rungs must beat: a model can only exceed 0.5
+here by judging the substitution itself.
+
+The 8,442 genes in the random split collapse to ~700 distinct scores, because
+genes with one or two variants produce exactly 0.0, 0.5 or 1.0. That
+memorization of small genes is the mechanism behind the inflation.
+
+### Remaining
+
+Rungs 3–6, calibration before and after, and the comparison against the
+published figures.
 
 ---
 

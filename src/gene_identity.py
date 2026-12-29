@@ -1,44 +1,42 @@
 """
-Simple model that predicts pathogeneity only based on gene identity.
-Baseline model for comparison with more complex models
+Rung 2 of the ladder: predict pathogenicity from gene identity alone.
 
-Steps
-1. Calculate proportion of pathogenic variants for each gene in the training set
-2. For each variant in the test set, assign the proportion of pathogenic variants for its gene
-3. For unseen gene in the test set, assign the overall proportion of pathogenic variants in the training set
-4. Evaluate the model using ROC AUC and PR AUC
+The entire model is a lookup table of each gene's pathogenic fraction in the
+training set. It never looks at the amino acid substitution, the position, or
+anything else about the variant, so it provably carries zero variant-level
+information. Whatever it scores is a floor any real model must clear.
+
+Scoring, splitting and reporting live in evaluate.py. This file holds the model.
+
+Run:  python src/gene_identity.py
 """
-import pandas as pd
-from sklearn.metrics import roc_auc_score, average_precision_score
+import evaluate
 
-# load dataset
-df = pd.read_parquet("data/processed/clinvar_missense.parquet")
+MODEL_NAME = "gene_identity"
 
-# Calculate the proportion of pathogenic variants for each gene in the training set
-# make function to run in both random and gene disjoint
-def add_proportion_pathogenic(df, split, evaluate_on="val"):
-    train_df = df[df[split]=="train"]
-    test_df = df[df[split]==evaluate_on].copy()
 
-    proportion_pathogenic = train_df.groupby("gene")["label"].mean()
-    base = train_df["label"].mean()
+def fit_predict(train_df, test_df):
+    """Each gene's training pathogenic fraction, looked up per test variant.
+    Genes absent from training fall back to the overall training rate, which is
+    the best guess available when the lookup table has no entry. Under
+    gene-disjoint evaluation every gene takes that fallback, so the score is
+    constant and ROC-AUC is exactly 0.5 -- the result, not a bug.
 
-    test_df["proportion_pathogenic"] = test_df["gene"].map(proportion_pathogenic).fillna(base)
-    return test_df
+    Returns scores aligned to test_df.index.
+    """
+    by_gene = train_df.groupby("gene")["label"].mean()
+    overall = train_df["label"].mean()
+    return test_df["gene"].map(by_gene).fillna(overall)
 
-test_random = add_proportion_pathogenic(df, "split_random")
-test_gene_disjoint = add_proportion_pathogenic(df, "split_gene")
 
-def evaluate_model(test_df, name):
-    y, pred = test_df["label"], test_df["proportion_pathogenic"]
-    roc_auc = roc_auc_score(y, pred)
-    pr_auc = average_precision_score(y, pred)
-    print(f"{name:16s} ROC-AUC={roc_auc:.3f}  PR-AUC={pr_auc:.3f}  "
-          f"(base rate {y.mean():.3f}, n={len(y):,}, "
-          f"{pred.nunique()} distinct scores)")
-    return {"model": "gene_identity", "regime": name,
-            "roc_auc": roc_auc, "pr_auc": pr_auc,
-            "base_rate": y.mean(), "n": len(y)}
+if __name__ == "__main__":
+    df = evaluate.load_data()
+    evaluate.run_all(df, fit_predict, MODEL_NAME)
 
-results = [evaluate_model(test_random, "random"),
-           evaluate_model(test_gene_disjoint, "gene_disjoint")]
+    # Within-gene AUROC: constant per gene here, so 0.5 by construction.
+    # Printed as the reference point later rungs are measured against.
+    train_df = df[df["split_random"] == "train"]
+    test_df = df[df["split_random"] == "val"]
+    pg = evaluate.per_gene_auroc(test_df, fit_predict(train_df, test_df))
+    print(f"per-gene AUROC: median={pg.median():.3f} over {len(pg)} genes "
+          f"(>=5 of each class)")

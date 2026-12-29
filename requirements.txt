@@ -1,0 +1,16 @@
+# data handling
+numpy
+pandas
+pyarrow
+scipy
+# modelling, evaluation and calibration
+scikit-learn
+lightgbm
+xgboost
+# plotting
+matplotlib
+seaborn
+# notebooks and utilities
+jupyterlab
+ipykernel
+tqdm

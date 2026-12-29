@@ -38,8 +38,8 @@ import numpy as np
 import pandas as pd
 
 USECOLS = [
-    "#AlleleID", "Type", "Name", "GeneID", "GeneSymbol", "ClinicalSignificance",
-    "LastEvaluated", "RS# (dbSNP)", "PhenotypeList", "OriginSimple", "Assembly",
+    "Type", "Name", "GeneID", "ClinicalSignificance",
+    "LastEvaluated", "PhenotypeList", "OriginSimple", "Assembly",
     "Chromosome", "ReviewStatus", "NumberSubmitters", "VariationID",
     "PositionVCF", "ReferenceAlleleVCF", "AlternateAlleleVCF",
 ]
@@ -144,8 +144,7 @@ def main() -> None:
     n_missense_labelled = len(df)
 
     df = df.rename(columns={
-        "#AlleleID": "allele_id", "RS# (dbSNP)": "rsid", "GeneID": "gene_id",
-        "GeneSymbol": "gene_symbol_clinvar", "ClinicalSignificance": "clinsig",
+        "GeneID": "gene_id", "ClinicalSignificance": "clinsig",
         "LastEvaluated": "last_evaluated", "PhenotypeList": "phenotypes",
         "ReviewStatus": "review_status", "NumberSubmitters": "n_submitters",
         "VariationID": "variation_id", "Chromosome": "chrom", "PositionVCF": "pos",
@@ -175,9 +174,9 @@ def main() -> None:
     df["protein_change"] = df["aa_ref"] + df["aa_pos"].astype(str) + df["aa_alt"]
     df["n_submitters"] = pd.to_numeric(df["n_submitters"], errors="coerce").astype("Int16")
     df["last_evaluated"] = pd.to_datetime(df["last_evaluated"], format="%b %d, %Y", errors="coerce")
-    df["rsid"] = df["rsid"].where(df["rsid"].isna(), "rs" + df["rsid"].astype(str))
-    # The gene in the HGVS name is the one the protein change refers to;
-    # GeneSymbol can list several overlapping genes ("A;B").
+    # The gene comes from the HGVS name, which is the one the protein change
+    # refers to; ClinVar's GeneSymbol column can list several overlapping
+    # genes ("A;B"), so it is not read at all.
     df["gene"] = df["gene"].str.strip()
     df["variant_id"] = df["chrom"] + "-" + df["pos"].astype(str) + "-" + df["ref"] + "-" + df["alt"]
 
@@ -204,11 +203,21 @@ def main() -> None:
     assert (df.groupby("gene")["split_gene"].nunique() == 1).all()
 
     # ---- 8. Write ---------------------------------------------------------------
+    # Column groups, in order. What goes in the MODEL is a separate decision --
+    # see FEATURES in the modelling code. Metadata columns below are kept for
+    # filtering, robustness checks and provenance, and must never be used as
+    # features: they encode curation effort, not variant biology.
     cols = [
-        "variant_id", "chrom", "pos", "ref", "alt", "gene", "gene_id", "gene_symbol_clinvar",
-        "transcript", "hgvs_c", "aa_ref", "aa_pos", "aa_alt", "protein_change",
-        "label", "clinsig", "stars", "review_status", "n_submitters", "last_evaluated",
-        "rsid", "variation_id", "allele_id", "phenotypes",
+        # identity and join keys
+        "variant_id", "chrom", "pos", "ref", "alt", "variation_id",
+        # the variant itself -- what features are built from
+        "gene", "gene_id", "transcript", "hgvs_c",
+        "aa_ref", "aa_pos", "aa_alt", "protein_change",
+        # target
+        "label", "clinsig",
+        # metadata -- NOT features
+        "stars", "review_status", "n_submitters", "last_evaluated", "phenotypes",
+        # splits
         "split_gene", "gene_fold", "split_random",
     ]
     df = df[cols].sort_values(["chrom", "pos"], key=lambda s: s.map(

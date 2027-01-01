@@ -17,6 +17,7 @@ Steps
      split_gene   - gene-disjoint train/val/test (no gene in two splits)
      split_random - variant-level random train/val/test (the confounded baseline)
      gene_fold    - gene-disjoint fold id 0..k-1 for cross-validation
+     random_fold  - variant-level fold id 0..k-1 for cross-validation
 8. Write a parquet file plus a JSON summary.
 
 Usage
@@ -199,8 +200,15 @@ def main() -> None:
     rng = np.random.default_rng(args.seed)
     df["split_random"] = [assign_split(u, args.val_frac, args.test_frac) for u in rng.random(len(df))]
 
+    # random_fold is the variant-level counterpart of gene_fold: the same
+    # number of folds, assigned per row instead of per gene. Both CV regimes
+    # therefore read a column instead of one of them building folds at
+    # evaluation time, which is what made them hard to compare.
+    df["random_fold"] = rng.integers(0, args.n_folds, size=len(df)).astype(np.int8)
+
     # Sanity check: no gene leaks across gene-disjoint splits.
     assert (df.groupby("gene")["split_gene"].nunique() == 1).all()
+    assert (df.groupby("gene")["gene_fold"].nunique() == 1).all()
 
     # ---- 8. Write ---------------------------------------------------------------
     # Column groups, in order. What goes in the MODEL is a separate decision --
@@ -218,7 +226,7 @@ def main() -> None:
         # metadata -- NOT features
         "stars", "review_status", "n_submitters", "last_evaluated", "phenotypes",
         # splits
-        "split_gene", "gene_fold", "split_random",
+        "split_gene", "gene_fold", "split_random", "random_fold",
     ]
     df = df[cols].sort_values(["chrom", "pos"], key=lambda s: s.map(
         {c: i for i, c in enumerate(CHROMS)}) if s.name == "chrom" else s).reset_index(drop=True)
@@ -245,6 +253,7 @@ def main() -> None:
         "split_gene": split_stats("split_gene"),
         "split_random": split_stats("split_random"),
         "gene_fold": split_stats("gene_fold"),
+        "random_fold": split_stats("random_fold"),
     }
     (args.outdir / "clinvar_missense_summary.json").write_text(json.dumps(summary, indent=2))
 

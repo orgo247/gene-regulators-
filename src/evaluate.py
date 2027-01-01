@@ -9,21 +9,24 @@ The model computes scores and nothing else. This module owns the splitting,
 the metrics, the results table and the figures, so that every rung is scored
 the same way and its rows stay comparable.
 
-Four evaluation regimes, all reported:
+Two evaluation regimes, both 5-fold, both reported as mean +- sd:
 
-    random_cv      5-fold CV over rows. Variants from one gene land in both
-                   train and test, so a model can reuse what it learned about
-                   that gene. This is standard practice and what inflates
-                   published numbers.
-    gene_cv        5-fold CV over the precomputed gene_fold column, which is
-                   gene-disjoint by construction. No test gene is ever seen in
-                   training. This is what deployment looks like.
-    random_holdout single split_random holdout, scored on `val`.
-    gene_holdout   single split_gene holdout, scored on `val`.
+    random_cv  5-fold CV over rows. Variants from one gene land in both train
+               and test, so a model can reuse what it learned about that gene.
+               This is standard practice and what inflates published numbers.
+    gene_cv    5-fold CV over the precomputed gene_fold column, which is
+               gene-disjoint by construction. No test gene is ever seen in
+               training. This is what deployment looks like.
 
-Holdouts are scored on `val`, not `test`. The gene-disjoint `test` split is the
-locked holdout and is opened once, at the end of the project (see README).
-Pass evaluate_on="test" explicitly when that moment comes.
+In both, every row is tested exactly once across the folds, so the two regimes
+cover the same variants and differ only in how the folds were drawn.
+
+A single train/test holdout measures the same thing once, without a spread, so
+it is not reported; score_split remains available for one if you want it.
+
+load_data drops split_gene == "test", the locked holdout, because gene_fold
+splits genes independently of split_gene and every gene fold would otherwise
+contain 400-500 of its genes. Pass include_locked=True once, at the end.
 
 Metrics are threshold-free (ROC-AUC, PR-AUC) because every model here emits a
 continuous score. Thresholding before scoring would discard the ranking these
@@ -39,10 +42,11 @@ from sklearn.metrics import (
     roc_auc_score,
     roc_curve,
 )
-from sklearn.model_selection import KFold
 
 DATA_PATH = Path("data/processed/clinvar_missense.parquet")
-RESULTS_CSV = Path("results/results.csv")
+FOLDS_DIR = Path("results/folds")      # one CSV per model, every fold
+SUMMARY_CSV = Path("results/summary.csv")   # one row per model x regime, averaged
+SUMMARY_MD = Path("results/summary.md")
 FIGURES_DIR = Path("results/figures")
 
 SCHEMA = [
@@ -56,8 +60,6 @@ SCHEMA = [
     "n_distinct_scores",
 ]
 
-SEED = 42
-N_FOLDS = 5
 
 
 # --------------------------------------------------------------------------
@@ -114,38 +116,56 @@ def score_split(df, fit_predict, model, split_col, evaluate_on="val", regime=Non
     return _row(model, regime or split_col, "all", test_df["label"], score)
 
 
-def random_cv(df, fit_predict, model, n_folds=N_FOLDS, seed=SEED):
-    """5-fold CV over rows. Genes are shared across folds.
+def folds(df, fold_col, gene_disjoint):
+    """Hold out each fold of fold_col in turn, yielding (fold, train, test).
 
-    The parquet has no random-fold column -- split_random is a single holdout
-    and gene_fold is gene-disjoint -- so the folds are generated here.
+    Both regimes read a fold column written by prepare_clinvar.py, so they
+    differ only in how the folds were drawn -- per row for random_fold, per
+    gene for gene_fold -- and nothing else about the comparison changes.
     """
-    kf = KFold(n_splits=n_folds, shuffle=True, random_state=seed)
-    rows = []
-    for fold, (train_idx, test_idx) in enumerate(kf.split(df)):
-        train_df, test_df = df.iloc[train_idx], df.iloc[test_idx]
-        score = fit_predict(train_df, test_df)
-        rows.append(_row(model, "random_cv", fold, test_df["label"], score))
-    return rows
-
-
-def gene_cv(df, fit_predict, model, fold_col="gene_fold"):
-    """5-fold CV over gene_fold, which assigns whole genes to folds.
-
-    Each fold is held out in turn, so no test gene appears in training.
-    """
-    rows = []
     for fold in sorted(df[fold_col].unique()):
         train_df = df[df[fold_col] != fold]
         test_df = df[df[fold_col] == fold]
 
-        # The assertion the QC checklist calls non-negotiable, every fold.
-        shared = set(train_df["gene"]) & set(test_df["gene"])
-        assert not shared, f"fold {fold} leaks {len(shared)} genes into training"
+        if gene_disjoint:
+            # The assertion the QC checklist calls non-negotiable, every fold.
+            shared = set(train_df["gene"]) & set(test_df["gene"])
+            assert not shared, f"fold {fold} leaks {len(shared)} genes into training"
 
+        yield int(fold), train_df, test_df
+
+
+def random_folds(df):
+    """5-fold CV over rows. Variants of one gene land in several folds."""
+    return folds(df, "random_fold", gene_disjoint=False)
+
+
+def gene_folds(df):
+    """5-fold CV over genes. No test gene is ever seen in training."""
+    return folds(df, "gene_fold", gene_disjoint=True)
+
+
+REGIMES = {"random_cv": random_folds, "gene_cv": gene_folds}
+
+
+def cross_validate(df, fit_predict, model, regime):
+    """Score every fold of one regime. Returns (rows, per_fold_predictions).
+
+    per_fold_predictions is a list of (y, score) arrays, one per fold, and is
+    deliberately NOT pooled into a single pair. A model's scores are only
+    comparable within the fold that produced them: gene_identity, for example,
+    returns a different constant for each gene_cv fold, and because a fold's
+    constant is the mean of the OTHER folds, it runs opposite to that fold's
+    own pathogenic rate. Concatenating the folds turns that into apparent
+    signal -- it reads as AUROC 0.446 when every fold is exactly 0.500.
+    Curves are therefore drawn per fold and averaged, never pooled.
+    """
+    rows, predictions = [], []
+    for fold, train_df, test_df in REGIMES[regime](df):
         score = fit_predict(train_df, test_df)
-        rows.append(_row(model, "gene_cv", int(fold), test_df["label"], score))
-    return rows
+        rows.append(_row(model, regime, fold, test_df["label"], score))
+        predictions.append((np.asarray(test_df["label"]), np.asarray(score)))
+    return rows, predictions
 
 
 def per_gene_auroc(test_df, score, min_per_class=5):
@@ -171,30 +191,30 @@ def per_gene_auroc(test_df, score, min_per_class=5):
 # --------------------------------------------------------------------------
 # results table
 # --------------------------------------------------------------------------
-def append_results(rows, path=RESULTS_CSV):
-    """Append rows to the results CSV, replacing any (model, regime, fold) match.
+def write_folds(rows, model, outdir=FOLDS_DIR):
+    """Write one model's fold rows to results/folds/<model>.csv, overwriting.
 
-    Re-running a model overwrites its own rows instead of duplicating them.
+    One file per model, so re-running a model replaces only its own rows and
+    no append-and-deduplicate step is needed.
     """
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    new = pd.DataFrame(rows)[SCHEMA]
-    if path.exists():
-        new = pd.concat([pd.read_csv(path), new], ignore_index=True)
-    # fold mixes ints and "all", so it round-trips through CSV as a string.
-    # Without this cast the int 0 and the string "0" are different keys and
-    # re-running a model appends duplicate rows instead of replacing them.
-    new["fold"] = new["fold"].astype(str)
-    new = new.drop_duplicates(["model", "regime", "fold"], keep="last")
-    new = new.sort_values(["model", "regime", "fold"]).reset_index(drop=True)
-    new.to_csv(path, index=False)
-    return new
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    path = outdir / f"{model}.csv"
+    pd.DataFrame(rows)[SCHEMA].to_csv(path, index=False)
+    return path
 
 
-def summarize(path=RESULTS_CSV):
+def load_folds(outdir=FOLDS_DIR):
+    """Every model's fold rows, concatenated."""
+    files = sorted(Path(outdir).glob("*.csv"))
+    if not files:
+        raise FileNotFoundError(f"no fold CSVs in {outdir}; run a model first")
+    return pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
+
+
+def summarize(outdir=FOLDS_DIR):
     """Mean and standard deviation per (model, regime), across folds."""
-    df = pd.read_csv(path)
+    df = load_folds(outdir)
     g = df.groupby(["model", "regime"])
     return pd.DataFrame(
         {
@@ -208,9 +228,9 @@ def summarize(path=RESULTS_CSV):
     ).reset_index()
 
 
-def to_markdown(path=RESULTS_CSV) -> str:
-    """Render the results CSV as a markdown table for the README."""
-    s = summarize(path)
+def to_markdown(outdir=FOLDS_DIR) -> str:
+    """Render the summary as a markdown table for the README."""
+    s = summarize(outdir)
     lines = ["| Model | Regime | ROC-AUC | PR-AUC | Base rate | Folds |",
              "|---|---|---|---|---|---|"]
     for _, r in s.iterrows():
@@ -225,10 +245,14 @@ def to_markdown(path=RESULTS_CSV) -> str:
 # --------------------------------------------------------------------------
 # figures
 # --------------------------------------------------------------------------
-def plot_curves(df, fit_predict, model, evaluate_on="val", outdir=FIGURES_DIR):
-    """ROC and PR curves, random holdout against gene-disjoint holdout.
+def plot_curves(panels, model, outdir=FIGURES_DIR):
+    """ROC and PR curves: one thin line per fold, the mean AUC in the legend.
 
-    The gap between the two curves is the gene-identity confound.
+    panels maps a regime name to its list of per-fold (y, score) arrays. Folds
+    are drawn separately and never concatenated -- see cross_validate for why
+    pooling them invents signal. The spread between a regime's lines is the
+    same spread the table reports as +- sd, and the gap between the two
+    regimes is the gene-identity confound.
     """
     import matplotlib
 
@@ -238,32 +262,37 @@ def plot_curves(df, fit_predict, model, evaluate_on="val", outdir=FIGURES_DIR):
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
 
-    panels = {}
-    for regime, split_col in [("random", "split_random"), ("gene-disjoint", "split_gene")]:
-        train_df = df[df[split_col] == "train"]
-        test_df = df[df[split_col] == evaluate_on]
-        panels[regime] = (test_df["label"].to_numpy(),
-                          np.asarray(fit_predict(train_df, test_df)))
-
     fig, (ax_roc, ax_pr) = plt.subplots(1, 2, figsize=(11, 4.6))
-    colors = {"random": "#C44E52", "gene-disjoint": "#4C72B0"}
+    colors = {"random_cv": "#C44E52", "gene_cv": "#4C72B0"}
+    grid = np.linspace(0, 1, 200)
 
-    for regime, (y, score) in panels.items():
-        fpr, tpr, _ = roc_curve(y, score)
-        ax_roc.plot(fpr, tpr, color=colors[regime], lw=2,
-                    label=f"{regime} (AUC {roc_auc_score(y, score):.3f})")
+    for regime, folds_ in panels.items():
+        c = colors.get(regime)
+        aucs, aps, tprs = [], [], []
 
-        precision, recall, _ = precision_recall_curve(y, score)
-        ax_pr.plot(recall, precision, color=colors[regime], lw=2,
-                   label=f"{regime} (AP {average_precision_score(y, score):.3f})")
+        for i, (y, score) in enumerate(folds_):
+            fpr, tpr, _ = roc_curve(y, score)
+            ax_roc.plot(fpr, tpr, color=c, lw=0.9, alpha=0.45)
+            tprs.append(np.interp(grid, fpr, tpr))
+            aucs.append(roc_auc_score(y, score))
+
+            precision, recall, _ = precision_recall_curve(y, score)
+            ax_pr.plot(recall, precision, color=c, lw=0.9, alpha=0.45)
+            aps.append(average_precision_score(y, score))
+            ax_pr.axhline(y.mean(), color=c, ls=":", lw=0.8, alpha=0.4)
+
+        # The mean ROC across folds, drawn thick, with mean +- sd in the label.
+        mean_tpr = np.mean(tprs, axis=0)
+        ax_roc.plot(grid, mean_tpr, color=c, lw=2.2,
+                    label=f"{regime}  {np.mean(aucs):.3f} ± {np.std(aucs, ddof=1):.3f}")
+        ax_pr.plot([], [], color=c, lw=2.2,
+                   label=f"{regime}  {np.mean(aps):.3f} ± {np.std(aps, ddof=1):.3f}")
 
     ax_roc.plot([0, 1], [0, 1], "k--", lw=1, alpha=0.5, label="chance")
-    ax_roc.set(xlabel="False positive rate", ylabel="True positive rate", title="ROC")
-
-    base = panels["random"][0].mean()
-    ax_pr.axhline(base, color="k", ls="--", lw=1, alpha=0.5,
-                  label=f"chance ({base:.3f})")
-    ax_pr.set(xlabel="Recall", ylabel="Precision", title="Precision-Recall")
+    ax_roc.set(xlabel="False positive rate", ylabel="True positive rate",
+               title="ROC  (thin = each fold, thick = mean)")
+    ax_pr.set(xlabel="Recall", ylabel="Precision",
+              title="Precision-Recall  (dotted = chance)")
 
     for ax in (ax_roc, ax_pr):
         ax.legend(loc="lower left", fontsize=9)
@@ -271,7 +300,7 @@ def plot_curves(df, fit_predict, model, evaluate_on="val", outdir=FIGURES_DIR):
         ax.set_xlim(0, 1)
         ax.set_ylim(0, 1.02)
 
-    fig.suptitle(f"{model}: random vs gene-disjoint evaluation", fontsize=12)
+    fig.suptitle(f"{model}: 5-fold CV, random vs gene-disjoint", fontsize=12)
     fig.tight_layout()
 
     out = outdir / f"{model}_curves.png"
@@ -283,17 +312,19 @@ def plot_curves(df, fit_predict, model, evaluate_on="val", outdir=FIGURES_DIR):
 # --------------------------------------------------------------------------
 # entry point
 # --------------------------------------------------------------------------
-def run_all(df, fit_predict, model, evaluate_on="val", plot=True, write=True):
-    """Run every regime, print the rows, append to the CSV and draw the figure."""
-    rows = []
-    rows += random_cv(df, fit_predict, model)
-    rows += gene_cv(df, fit_predict, model)
-    rows.append(score_split(df, fit_predict, model, "split_random",
-                            evaluate_on, regime="random_holdout"))
-    rows.append(score_split(df, fit_predict, model, "split_gene",
-                            evaluate_on, regime="gene_holdout"))
+def run_all(df, fit_predict, model, plot=True, write=True):
+    """Run both CV regimes, print the folds, write the tables and the figure.
 
-    print(f"\n{model}  (holdouts scored on {evaluate_on!r})")
+    The reported numbers are the CV means, as the README's evaluation plan
+    sets out. score_split() remains available for a one-shot holdout.
+    """
+    rows, panels = [], {}
+    for regime in REGIMES:
+        fold_rows, fold_predictions = cross_validate(df, fit_predict, model, regime)
+        rows += fold_rows
+        panels[regime] = fold_predictions
+
+    print(f"\n{model}  ({len(df):,} variants, locked test split excluded)")
     print("-" * 78)
     for r in rows:
         print(f"  {r['regime']:<15} fold={str(r['fold']):<4} "
@@ -302,16 +333,36 @@ def run_all(df, fit_predict, model, evaluate_on="val", plot=True, write=True):
               f"distinct={r['n_distinct_scores']}")
 
     if write:
-        append_results(rows)
-        print(f"\n-> {RESULTS_CSV}")
+        fold_path = write_folds(rows, model)
+        # The averaged table is the headline result, so it is written to disk
+        # rather than only printed -- a number copied into the README by hand
+        # goes stale the next time anything is re-run.
+        summarize().to_csv(SUMMARY_CSV, index=False)
+        SUMMARY_MD.write_text(to_markdown() + "\n")
+        print(f"\n-> {fold_path}   (this model, every fold)")
+        print(f"-> {SUMMARY_CSV}   (all models, averaged)")
+        print(f"-> {SUMMARY_MD}    (same, as a README table)")
 
     if plot:
-        print(f"-> {plot_curves(df, fit_predict, model, evaluate_on)}")
+        print(f"-> {plot_curves(panels, model)}")
 
-    print()
-    print(to_markdown() if write else "")
+    if write:
+        print()
+        print(to_markdown())
     return rows
 
 
-def load_data(path=DATA_PATH):
-    return pd.read_parquet(path)
+def load_data(path=DATA_PATH, include_locked=False):
+    """Load the dataset, with the locked holdout removed by default.
+
+    gene_fold splits genes independently of split_gene, so every gene fold
+    contains 400-500 genes from split_gene == "test". Running CV over the full
+    frame therefore spends the locked holdout without saying so. Those rows are
+    dropped here, in one place, so no regime can touch them by accident.
+
+    Pass include_locked=True once, at the end of the project, to open it.
+    """
+    df = pd.read_parquet(path)
+    if not include_locked:
+        df = df[df["split_gene"] != "test"].reset_index(drop=True)
+    return df

@@ -15,7 +15,7 @@ It produces one table with three numbers:
 | Model | Random CV | Leave-one-gene-out |
 |---|---|---|
 | Chance | 0.50 | 0.50 |
-| Gene identity only | **0.93** | **0.50** |
+| Gene identity only | **0.934** | **0.500** |
 | Our predictor | _tbd_ | _tbd_ |
 
 The gap between the two columns is the finding.
@@ -158,7 +158,8 @@ Reference allele verification matters most. Coordinate and transcript mismatches
 │   ├── 02_baselines.ipynb  gene-identity and allele-frequency probes
 │   └── qc_report.ipynb     every check, run end to end
 ├── results/                committed, unlike data/
-│   ├── results.csv         every model × regime × fold
+│   ├── folds/<model>.csv   one file per model, every fold
+│   ├── summary.csv         all models, averaged per regime
 │   └── figures/
 └── src/
     ├── prepare_clinvar.py  raw ClinVar → clean parquet
@@ -208,43 +209,51 @@ Writes `data/processed/clinvar_missense.parquet` plus a JSON summary containing 
 
 ## Results
 
-Regenerate with `python src/gene_identity.py`. Full table in `results/results.csv`.
+Regenerate with `python src/gene_identity.py`. Per-fold rows in
+`results/folds/<model>.csv`, averages in `results/summary.csv`.
 
-Holdouts are scored on the **validation** split. The gene-disjoint `test` split
-is the locked holdout and stays sealed until the end.
+Both regimes are 5-fold CV over 170,449 variants, reported as mean ± sd across
+folds. The gene-disjoint `test` split is the locked holdout: `load_data()`
+drops it, and it stays sealed until the end.
 
 ### Rung 2 — gene identity only
 
 | Regime | ROC-AUC | PR-AUC | Base rate |
 |---|---|---|---|
-| Random CV (5-fold) | **0.933 ± 0.001** | 0.850 ± 0.004 | 0.297 |
-| Gene-disjoint CV (5-fold) | **0.500 ± 0.000** | 0.295 ± 0.046 | 0.295 |
+| Random CV (5-fold) | **0.934 ± 0.001** | 0.852 ± 0.003 | 0.297 |
+| Gene-disjoint CV (5-fold) | **0.500 ± 0.000** | 0.296 ± 0.045 | 0.296 |
 
 ![gene identity, random vs gene-disjoint](results/figures/gene_identity_curves.png)
 
-**A model containing zero variant-level information scores 0.929–0.933 AUROC
-under random cross-validation.** It never reads the amino acid substitution,
-the position, or anything else about the variant — it looks up the gene and
-returns that gene's pathogenic fraction. That is competitive with published
-predictors. Under gene-disjoint evaluation the same model is exactly chance.
+**A model containing zero variant-level information scores 0.934 AUROC under
+random cross-validation.** It never reads the amino acid substitution, the
+position, or anything else about the variant — it looks up the gene and
+returns that gene's pathogenic fraction. Under gene-disjoint evaluation the
+same model is exactly chance, in every fold.
 
 Three things confirm the collapse is structural rather than a bug:
 
-- **One distinct score** across all 31,188 gene-disjoint validation variants.
-  No test gene appears in training, so every variant takes the fallback.
-- **PR-AUC equals the base rate** to three decimals, in every gene fold.
-  That is the no-skill value, an independent check on the same rows.
-- **Base rates match** across regimes (0.297 vs 0.295), so the gap cannot be
+- **One distinct score per gene fold.** No test gene appears in training, so
+  every variant in the fold takes the same fallback value.
+- **PR-AUC equals the base rate** to four decimals, in every gene fold. That
+  is the no-skill value, an independent check on the same rows.
+- **Base rates match** across regimes (0.297 vs 0.296), so the gap cannot be
   explained by class balance.
 
-Per-gene AUROC is 0.500 over 135 genes with at least 5 of each class — by
+Per-gene AUROC is 0.500 over 116 genes with at least 5 of each class — by
 construction, since the model assigns every variant in a gene the same score.
 This is the reference line later rungs must beat: a model can only exceed 0.5
 here by judging the substitution itself.
 
-The 8,442 genes in the random split collapse to ~700 distinct scores, because
-genes with one or two variants produce exactly 0.0, 0.5 or 1.0. That
-memorization of small genes is the mechanism behind the inflation.
+Genes in the random folds collapse to ~650 distinct scores, because genes with
+one or two variants produce exactly 0.0, 0.5 or 1.0. That memorisation of
+small genes is the mechanism behind the inflation.
+
+**Do not pool predictions across folds.** Each gene fold returns its own
+constant, and because a fold's constant is the mean of the *other* folds, it
+runs opposite to that fold's own pathogenic rate. Concatenating the five folds
+turns that into apparent signal and reads as AUROC 0.446 when every fold is
+exactly 0.500. Curves are drawn per fold and averaged.
 
 ### Remaining
 
